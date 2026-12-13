@@ -657,7 +657,17 @@ ipcMain.on('app:check-updates', () => updater.checkNow());
 ipcMain.handle('update:get-beta', () => updater.getBeta());
 ipcMain.on('update:set-beta', (_e, on) => updater.setBeta(!!on));
 
+// Which bar sent this? Windows other than the bars run the same renderer —
+// a desktop widget hosts a drawer with it — so every handler that reconfigures
+// a bar, or acts on the sender as if it were one, has to check first.
+function barOf(sender) {
+  const w = BrowserWindow.fromWebContents(sender);
+  if (!w || w.isDestroyed()) return null;
+  return [...bars.values()].find((b) => b.win === w) || null;
+}
+
 ipcMain.on('overlay:set-ignore-mouse', (e, ignore) => {
+  if (!barOf(e.sender)) return; // a widget must keep its clicks
   const w = BrowserWindow.fromWebContents(e.sender);
   if (w && !w.isDestroyed()) w.setIgnoreMouseEvents(!!ignore, { forward: true });
 });
@@ -673,6 +683,7 @@ ipcMain.on('overlay:set-hit', (e, mode, rects) => {
 });
 
 ipcMain.on('overlay:raise', (e) => {
+  if (!barOf(e.sender)) return; // a desktop widget must never jump to the front
   const w = BrowserWindow.fromWebContents(e.sender);
   if (w && !w.isDestroyed()) { w.setAlwaysOnTop(true, 'screen-saver'); w.moveTop(); }
 });
@@ -770,6 +781,97 @@ ipcMain.handle('sticky:list', () => Object.keys(loadStickyState()));
 ipcMain.on('sticky:set-color', (_e, p, color) => { const r = loadStickyState()[p] || (loadStickyState()[p] = {}); r.color = color; saveStickyState(); });
 function restoreStickies() { try { Object.keys(loadStickyState()).forEach((p, i) => setTimeout(() => openSticky(p), 400 + i * 120)); } catch (_) {} }
 
+// --- Desktop widgets ---------------------------------------------------------
+// "Pin this drawer to the desktop": the same drawer, in its own frameless
+// window that sits on the desktop instead of hanging off the bar. It loads the
+// bar's own renderer with ?widget=<tabId>, so every drawer type works as a
+// widget without a second implementation — the renderer hides the bar and
+// grows that one drawer to fill the window.
+//
+// Deliberately NOT always-on-top: a widget is something you glance at, not
+// something that covers your work. It also skips the taskbar and is left out
+// of the normal window order, which is as close to "on the desktop" as we can
+// get without burrowing under the desktop icons (that needs WorkerW on Windows
+// and is a separate, much nastier job).
+const WIDGET_STORE = path.join(app.getPath('userData'), 'widgets.json');
+const widgetWins = new Map();   // tabId -> BrowserWindow
+let widgetState = null;         // { [tabId]: { x, y, w, h } }
+let widgetSaveTimer = null;
+
+function loadWidgetState() {
+  if (widgetState) return widgetState;
+  try { widgetState = JSON.parse(require('fs').readFileSync(WIDGET_STORE, 'utf8')); } catch (_) { widgetState = {}; }
+  if (!widgetState || typeof widgetState !== 'object') widgetState = {};
+  return widgetState;
+}
+function saveWidgetState() {
+  clearTimeout(widgetSaveTimer);
+  widgetSaveTimer = setTimeout(() => { try { require('fs').writeFileSync(WIDGET_STORE, JSON.stringify(widgetState || {})); } catch (_) {} }, 300);
+}
+
+function openWidget(tabId, opts) {
+  const id = String(tabId || '');
+  if (!id) return;
+  opts = opts || {};
+  const st = loadWidgetState();
+  const existing = widgetWins.get(id);
+  if (existing && !existing.isDestroyed()) { existing.show(); existing.focus(); return; }
+  const saved = st[id] || (st[id] = {});
+  const n = widgetWins.size;
+  const disp = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const wa = disp.workArea;
+  const width = saved.w || opts.width || 420;
+  const height = saved.h || opts.height || 460;
+  const w = new BrowserWindow({
+    width, height, minWidth: 200, minHeight: 120,
+    x: (typeof saved.x === 'number') ? saved.x : (wa.x + wa.width - width - 80 - (n % 6) * 28),
+    y: (typeof saved.y === 'number') ? saved.y : (wa.y + 80 + (n % 6) * 28),
+    frame: false, transparent: true, resizable: true, skipTaskbar: true,
+    hasShadow: true, alwaysOnTop: false, title: 'DeskHatch Widget',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: false,
+      webviewTag: true, backgroundThrottling: false,
+    },
+  });
+  w.setMenuBarVisibility(false);
+  // Visible on every virtual desktop, like a desktop gadget — but never over a
+  // fullscreen app, which is what visibleOnFullScreen would do.
+  try { w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false }); } catch (_) { /* platform */ }
+  w.loadFile(INDEX, { query: { widget: id, d: String(disp.id), store: isStore ? '1' : '' } });
+  widgetWins.set(id, w);
+  saveWidgetState();
+  const persist = () => {
+    try {
+      const b = w.getBounds();
+      const r = widgetState[id] || (widgetState[id] = {});
+      r.x = b.x; r.y = b.y; r.w = b.width; r.h = b.height;
+      saveWidgetState();
+    } catch (_) { /* ignore */ }
+  };
+  w.on('move', persist);
+  w.on('resize', persist);
+  w.on('closed', () => { widgetWins.delete(id); });
+}
+
+function closeWidget(tabId) {
+  const id = String(tabId || '');
+  const st = loadWidgetState();
+  delete st[id];
+  saveWidgetState();
+  const w = widgetWins.get(id);
+  widgetWins.delete(id);
+  if (w && !w.isDestroyed()) w.close();
+}
+
+ipcMain.on('widget:open', (_e, id, opts) => openWidget(id, opts));
+ipcMain.on('widget:close', (_e, id) => closeWidget(id));
+ipcMain.handle('widget:list', () => Object.keys(loadWidgetState()));
+// Staggered so a dozen widgets don't all build their webviews in the same frame.
+function restoreWidgets() {
+  try { Object.keys(loadWidgetState()).forEach((id, i) => setTimeout(() => openWidget(id), 600 + i * 150)); } catch (_) { /* ignore */ }
+}
+
 // Launch at login (Windows/macOS).
 ipcMain.handle('startup:get', () => app.getLoginItemSettings().openAtLogin);
 ipcMain.handle('startup:set', (_e, on) => {
@@ -782,7 +884,11 @@ ipcMain.handle('overlay:get-displays', () => {
   return allDisplays().map((dp, i) => ({ id: dp.id, label: LM('モニタ', 'Monitor ') + (i + 1) + (dp.id === prim ? LM('（主）', ' (primary)') : ''), primary: dp.id === prim }));
 });
 
-ipcMain.on('display:set', (_e, d) => {
+ipcMain.on('display:set', (e, d) => {
+  // Only a bar may reconfigure the bars. Without this a widget window, which
+  // boots the same renderer, would push its own copy of the display settings
+  // and make every bar reconcile behind the user's back.
+  if (!barOf(e.sender)) return;
   cfg = {
     mode: d && d.mode,
     reserve: !!(d && d.reserve),
@@ -884,6 +990,7 @@ app.whenReady().then(() => {
   createTray();
   startEdgeWatch();
   restoreStickies();
+  restoreWidgets();
   screen.on('display-metrics-changed', onDisplaysChanged);
   screen.on('display-added', onDisplaysChanged);
   screen.on('display-removed', onDisplaysChanged);

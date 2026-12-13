@@ -826,3 +826,42 @@ html.vertical .ss-drawer { border-radius: var(--radius, 0); }
 .ss-hover-btn { opacity: 0.5; }
 .ss-hover-btn.on { opacity: 1; }
 .ss-hover-btn.on .ss-ico { color: var(--accent, currentColor); }
+
+/* ===========================================================================
+   Widget mode (html.widget)
+   ---------------------------------------------------------------------------
+   The same drawer, in its own window on the desktop instead of hanging off the
+   bar. The markup is identical — createDrawer() builds it — so everything here
+   is about letting it fill the window rather than slide out of a strip.
+   =========================================================================== */
+html.widget, html.widget body { width: 100%; height: 100%; overflow: hidden; background: transparent; }
+html.widget .ss-bar, html.widget .ss-peek { display: none !important; }
+
+html.widget .ss-drawer {
+  position: absolute;
+  inset: 0;
+  width: auto !important;
+  height: auto !important;
+  max-height: none;
+  /* No slide-in: the window itself is the thing that appeared. A lingering
+     transform also breaks hit-testing inside a <webview>. */
+  transform: none !important;
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+  border-radius: var(--radius, 8px);
+  box-shadow: none;              /* the OS window already casts one */
+}
+
+/* The head is the window's drag handle — there is no title bar. Buttons inside
+   it have to opt back out, or they cannot be clicked. */
+html.widget .ss-drawer-head { -webkit-app-region: drag; cursor: default; }
+html.widget .ss-drawer-head button,
+html.widget .ss-drawer-head input,
+html.widget .ss-drawer-head select { -webkit-app-region: no-drag; }
+
+/* The OS edges resize the window, so the drawer's own grips are redundant. */
+html.widget .ss-resize-w, html.widget .ss-resize-e, html.widget .ss-resize-s,
+html.widget .ss-resize-se, html.widget .ss-resize-sw { display: none; }
+
+.ss-widget-gone { padding: 18px; font-size: 13px; color: var(--fg, #333); background: var(--panel, #fff); }

@@ -290,9 +290,16 @@ function loadTabs() {
 }
 
 const bar = document.getElementById('bar');
+// Widget mode: this window is not a bar but a single drawer pinned to the
+// desktop. Everything below is reused as-is — the drawer builders, the file
+// browser, the webviews — so every drawer type works as a widget without a
+// second implementation. Only the bootstrap at the bottom of this file
+// branches, and the main process ignores bar-shaped IPC from this window.
+const WIDGET = (new URLSearchParams(location.search).get('widget') || '').trim();
 // Tell the stylesheet which edge we are on. Everything edge-dependent in
 // styles.css hangs off these classes rather than off JS-set inline styles.
 document.documentElement.classList.add('edge-' + EDGE, VERTICAL ? 'vertical' : 'horizontal');
+if (WIDGET) document.documentElement.classList.add('widget');
 const peek = document.getElementById('peek');
 let tabs = loadTabs();
 
@@ -329,7 +336,7 @@ let searchEl = null;              // the right-end 🔍 search popover, while op
 // Instead we hand the main process the interactive rectangles and let its
 // existing high-frequency cursor watch hit-test the real pointer position —
 // immune to webview event capture and free of the per-click toggle race.
-window.overlay.setIgnoreMouse(true);
+if (!WIDGET) window.overlay.setIgnoreMouse(true); // a widget is a real window; it keeps its clicks
 
 // Report what should be clickable right now:
 //   'none'  hidden            -> the whole window passes clicks through
@@ -2570,8 +2577,27 @@ function createDrawer(tab) {
 
   d.append(head, buildBody(tab), gripW, gripE, gripS, gripSE, gripSW);
 
-  pin.addEventListener('click', () => togglePin(tab.id));
-  close.addEventListener('click', () => closeDrawer(tab.id));
+  if (WIDGET) {
+    // No bar to pin to, and ✕ removes the widget rather than closing a drawer.
+    pin.remove();
+    close.title = L('ウィジェットを閉じる');
+    close.addEventListener('click', () => window.overlay.closeWidget(tab.id));
+  } else {
+    pin.addEventListener('click', () => togglePin(tab.id));
+    close.addEventListener('click', () => closeDrawer(tab.id));
+    // Pin this drawer to the desktop as a standalone widget.
+    const deck = document.createElement('button');
+    deck.className = 'ss-head-btn ss-todesk';
+    deck.textContent = '🖥';
+    deck.title = L('デスクトップに置く（ウィジェット化）');
+    deck.addEventListener('click', () => {
+      const r = d.getBoundingClientRect();
+      window.overlay.openWidget(tab.id, { width: Math.round(r.width), height: Math.round(r.height) });
+      closeDrawer(tab.id);
+      toast(L('デスクトップに置きました：') + tab.label);
+    });
+    head.insertBefore(deck, pin);
+  }
   d.addEventListener('mousedown', () => bringToFront(d));
   attachResize(gripW, d, tab, false, false, true);
   attachResize(gripE, d, tab, true, false);
@@ -3971,6 +3997,52 @@ function renderBar() {
   requestAnimationFrame(() => { if (barNavUpdate) barNavUpdate(); });
 }
 
+function toast(msg) {
+  const t = el('div', 'ss-toast', msg);
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 5000);
+}
+
+// Pop the bar into view for a few seconds (a finished timer, an incoming clip).
+// A widget window has no bar, and must never raise itself over the user's work.
+function revealBar() {
+  if (WIDGET) return;
+  hovering = true;
+  clearTimeout(hideTimer);
+  try { window.overlay.raise(); } catch (_) {}
+  reflowHeight();
+  hideTimer = setTimeout(reflowHeight, 3000);
+}
+
+// ---------------------------------------------------------------------------
+// Widget bootstrap
+// ---------------------------------------------------------------------------
+// A widget window shows one drawer, filling the window, with no bar. The
+// drawer is built by the same createDrawer() the bar uses, so it behaves
+// identically — the stylesheet (html.widget) is what makes it fill the window
+// instead of sliding out of a strip.
+function startWidget() {
+  const tab = (tabs || []).find((t) => t.id === WIDGET);
+  if (!tab) {
+    // The tab was deleted or renamed since the widget was pinned. Say so
+    // rather than showing an empty window the user cannot explain.
+    document.body.appendChild(el('div', 'ss-widget-gone',
+      L('このウィジェットのタブは見つかりませんでした: ') + WIDGET));
+    return;
+  }
+  const d = createDrawer(tab);
+  d.classList.add('open');
+  document.body.appendChild(d);
+  // createDrawer sizes the drawer from the saved drawer size; in a widget the
+  // OS window is the size, so hand it back to the stylesheet.
+  d.style.width = ''; d.style.height = ''; d.style.transform = 'none';
+  document.title = tab.label + ' — DeskHatch';
+}
+
+if (WIDGET) {
+  startWidget();
+} else {
+
 // Drop last session's temporary clip items (the rest persist).
 Store.saveClips(Store.getClips().filter((c) => !c.temp));
 
@@ -4003,11 +4075,6 @@ peek.addEventListener('mouseenter', onEnter);
 bar.addEventListener('mouseenter', onEnter);
 bar.addEventListener('mouseleave', onLeave);
 
-function toast(msg) {
-  const t = el('div', 'ss-toast', msg);
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 5000);
-}
 
 // Reveal at the top edge (driven by the main process's global cursor watch),
 // which works even when a maximized window covers the thin transparent strip.
@@ -4038,7 +4105,6 @@ window.overlay.onAddText((text) => {
   offerBoxMenu([id]);
 });
 
-function revealBar() { hovering = true; clearTimeout(hideTimer); try { window.overlay.raise(); } catch (_) {} reflowHeight(); hideTimer = setTimeout(reflowHeight, 3000); }
 if (window.overlay.onHotkeyCapture) window.overlay.onHotkeyCapture((p) => {
   if (!p) return;
   let id;
@@ -4087,3 +4153,5 @@ window.addEventListener('resize', () => {
   reflowHeight();
   if (barNavUpdate) barNavUpdate();
 });
+
+} // end of the bar bootstrap (see startWidget above)

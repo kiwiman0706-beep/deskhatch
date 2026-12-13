@@ -40,6 +40,11 @@ contextBridge.exposeInMainWorld('overlay', {
   closeSticky: (p) => ipcRenderer.send('sticky:close', p),
   stickyList: () => ipcRenderer.invoke('sticky:list'),
   stickySetColor: (p, color) => ipcRenderer.send('sticky:set-color', p, color),
+
+  // Desktop widgets: the same drawer in its own window on the desktop.
+  openWidget: (id, opts) => ipcRenderer.send('widget:open', id, opts),
+  closeWidget: (id) => ipcRenderer.send('widget:close', id),
+  widgetList: () => ipcRenderer.invoke('widget:list'),
   setHotkeys: (cfg) => ipcRenderer.invoke('hotkeys:set', cfg),
   onHotkeyCapture: (cb) => ipcRenderer.on('hotkey:capture', (_e, p) => cb(p)),
   onHotkeyReveal: (cb) => ipcRenderer.on('hotkey:reveal', () => cb()),
