@@ -114,7 +114,7 @@ const Store = {
     // the fallback for a display with no entry. 'right' by default: the top
     // edge is the macOS menu bar's, and a side strip gives drawers the full
     // screen height.
-    const def = { mode: 'autohide', reserve: false, repin: 'event', theme: 'system', roundEnds: false, hideOnFullscreen: true, edges: {}, edge: 'right' };
+    const def = { mode: 'autohide', reserve: false, repin: 'event', theme: 'system', roundEnds: false, hideOnFullscreen: true, edges: {}, edge: 'right', hoverOpen: true };
     try { const d = JSON.parse(localStorage.getItem('ss.display')); return d && d.mode ? { ...def, ...d } : def; } catch (_) { return def; }
   },
   saveDisplay(d) { localStorage.setItem('ss.display', JSON.stringify(d)); },
@@ -268,7 +268,26 @@ function applyTheme(key) {
 }
 
 const defaultTabs = () => JSON.parse(JSON.stringify(window.SS_TABS || []));
-const loadTabs = () => Store.getTabs() || defaultTabs();
+
+// Tabs worth having even on a bar that was configured before they existed.
+// Desktop earns its place because a file dropped on the desktop can be out of
+// reach — Theta OS hides the desktop icons outright, and a maximized window
+// hides them anyway. The bar should always be a way in.
+const TOP_UP_IDS = ['desktop'];
+const TOPPED_UP_KEY = 'ss.tabs.toppedup';
+
+function loadTabs() {
+  const saved = Store.getTabs();
+  if (!saved) return defaultTabs();
+  const wanted = defaultTabs().filter((t) => TOP_UP_IDS.includes(t.id));
+  let applied = [];
+  try { applied = JSON.parse(localStorage.getItem(TOPPED_UP_KEY)) || []; } catch (_) { /* first run */ }
+  const { tabs, added } = window.SSDrawers.topUpTabs(saved, wanted, applied);
+  if (!added.length) return tabs;
+  try { localStorage.setItem(TOPPED_UP_KEY, JSON.stringify(applied.concat(added))); } catch (_) { /* best effort */ }
+  Store.saveTabs(tabs);
+  return tabs;
+}
 
 const bar = document.getElementById('bar');
 // Tell the stylesheet which edge we are on. Everything edge-dependent in
@@ -2602,14 +2621,91 @@ function anchorDrawer(d, btn) {
 
 function snapshot() {
   const s = {};
-  for (const id in open) s[id] = { pinned: open[id].pinned };
+  for (const id in open) s[id] = { pinned: open[id].pinned, stuck: !!open[id].stuck };
   return s;
 }
 
-function openTab(tab, btn) {
+// ---------------------------------------------------------------------------
+// Hover-to-open
+// ---------------------------------------------------------------------------
+// On a side bar the buttons are already under the pointer, so waiting for a
+// click is a wasted motion. Hovering a button opens its drawer; walking the
+// pointer down the strip swaps between them like a menu bar.
+//
+// Cost: two listeners per button and at most two live timers in the whole
+// renderer. No polling, no measuring — the dwell delay is what keeps a pointer
+// crossing the strip from building (and tearing down) a drawer per button.
+const HOVER_DWELL = 260;  // ms the pointer must rest before the first drawer opens
+const HOVER_GRACE = 420;  // ms to cross the gap from a button into its drawer
+let hoverTimer = null;    // pending open
+let hoverOutTimer = null; // pending close
+let hoverId = null;       // the drawer hover is currently responsible for
+
+const hoverEnabled = () => display.hoverOpen !== false;
+const cancelHoverOpen = () => { clearTimeout(hoverTimer); hoverTimer = null; };
+const cancelHoverClose = () => { clearTimeout(hoverOutTimer); hoverOutTimer = null; };
+
+// Hovering a bar button.
+function onHoverButton(tab, btn) {
+  if (!hoverEnabled()) return;
+  cancelHoverClose();
+  const can = window.SSDrawers.hoverable(tab, tabEngine);
+  const what = window.SSDrawers.resolveHover(snapshot(), tab.id, { hoverOpen: true, hoverable: can });
+  if (what === 'ignore') {
+    // Walking onto a button we must not open (a launcher, an external window)
+    // still means the pointer has left the open drawer's button.
+    if (can === false && hoverId && hoverId !== tab.id) scheduleHoverClose(hoverId);
+    return;
+  }
+  cancelHoverOpen();
+  const go = () => { hoverTimer = null; hoverId = tab.id; openTab(tab, btn, { viaHover: true }); };
+  // The first drawer waits out the dwell; once a menu is open, switching
+  // between buttons is immediate or the strip feels stuck.
+  if (what === 'switch') go(); else hoverTimer = setTimeout(go, HOVER_DWELL);
+}
+
+function onLeaveButton(tab) {
+  if (!hoverEnabled()) return;
+  cancelHoverOpen();
+  if (hoverId === tab.id) scheduleHoverClose(tab.id);
+}
+
+// Close after a grace period, so moving diagonally from the button into the
+// drawer (crossing a few px of bar) does not slam it shut.
+function scheduleHoverClose(id) {
+  cancelHoverClose();
+  hoverOutTimer = setTimeout(() => {
+    hoverOutTimer = null;
+    if (!window.SSDrawers.resolveHoverOut(snapshot(), id, { hoverOpen: hoverEnabled() })) return;
+    if (hoverId === id) hoverId = null;
+    closeDrawer(id);
+  }, HOVER_GRACE);
+}
+
+// The drawer itself keeps hover alive while the pointer is inside it.
+function wireDrawerHover(d, id) {
+  d.addEventListener('mouseenter', () => { if (hoverEnabled()) cancelHoverClose(); });
+  d.addEventListener('mouseleave', () => { if (hoverEnabled() && hoverId === id) scheduleHoverClose(id); });
+}
+
+function openTab(tab, btn, opts) {
+  // A drawer opened by a click is "stuck": it stays when the pointer wanders
+  // off, which is what makes click still mean click while hover-open is on.
+  const viaHover = !!(opts && opts.viaHover);
   const { action, toClose } = window.SSDrawers.resolveClick(snapshot(), tab.id);
   if (action === 'focus') { bringToFront(open[tab.id].el); return; }
-  if (action === 'close') { closeDrawer(tab.id); return; }
+  if (action === 'close') {
+    // Clicking a drawer hover put there pins it in place rather than closing
+    // it — otherwise the click that follows a hover undoes the hover.
+    if (!viaHover && open[tab.id] && !open[tab.id].stuck) {
+      open[tab.id].stuck = true;
+      cancelHoverClose();
+      bringToFront(open[tab.id].el);
+      return;
+    }
+    closeDrawer(tab.id);
+    return;
+  }
   toClose.forEach(closeDrawer);
 
   // Revive a kept-alive drawer that was hidden in the background.
@@ -2620,7 +2716,7 @@ function openTab(tab, btn) {
     d.classList.remove('ss-bg');
     anchorDrawer(d, btn);
     bringToFront(d);
-    open[tab.id] = { el: d, btn, pinned: false, keepAlive: !!tab.keepAlive, tab };
+    open[tab.id] = { el: d, btn, pinned: false, stuck: !viaHover, keepAlive: !!tab.keepAlive, tab };
     btn.classList.add('active');
     reflowHeight();
     return;
@@ -2631,7 +2727,8 @@ function openTab(tab, btn) {
   anchorDrawer(d, btn);
   bringToFront(d);
 
-  open[tab.id] = { el: d, btn, pinned: false, keepAlive: !!tab.keepAlive, tab };
+  open[tab.id] = { el: d, btn, pinned: false, stuck: !viaHover, keepAlive: !!tab.keepAlive, tab };
+  wireDrawerHover(d, tab.id);
   btn.classList.add('active');
   reflowHeight();
   requestAnimationFrame(() => d.classList.add('open'));
@@ -2645,6 +2742,7 @@ function openTab(tab, btn) {
 function closeDrawer(id) {
   const o = open[id];
   if (!o) return;
+  if (hoverId === id) { hoverId = null; cancelHoverClose(); }
   o.btn.classList.remove('active');
   delete open[id];
 
@@ -2801,6 +2899,19 @@ function buildDisplaySettings() {
   engSel.onchange = () => Store.setSearchEngine(engSel.value);
   engWrap.append(document.createTextNode(L('🔍 検索エンジン ')), engSel);
   root.append(engWrap);
+
+  // Hover-to-open (also toggleable from the bar's own button)
+  const hovWrap = el('label', 'ss-set-check');
+  const hov = document.createElement('input');
+  hov.type = 'checkbox'; hov.checked = display.hoverOpen !== false;
+  hov.onchange = () => {
+    display = { ...display, hoverOpen: hov.checked };
+    if (!hov.checked) { cancelHoverOpen(); cancelHoverClose(); hoverId = null; }
+    applyDisplay();
+    renderBar(); // repaint the bar's own toggle button
+  };
+  hovWrap.append(hov, document.createTextNode(L(' ホバーでドロワーを開く（クリックしなくても展開）')));
+  root.append(hovWrap);
 
   // Rounded ends (classic-Mac look)
   const roundWrap = el('label', 'ss-set-check');
@@ -3700,8 +3811,12 @@ function renderBar() {
       else openTab(tab, btn); // in-app webview drawer (natural drawer)
     });
     btn.addEventListener('contextmenu', (e) => { e.preventDefault(); tabContextMenu(tab, btn); });
+    // Hover-to-open. Two listeners, no polling; the dwell timer inside does
+    // the work of not opening everything the pointer brushes past.
+    btn.addEventListener('mouseenter', () => onHoverButton(tab, btn));
+    btn.addEventListener('mouseleave', () => onLeaveButton(tab));
     btn.draggable = true;
-    btn.addEventListener('dragstart', (e) => { e.dataTransfer.setData('ss-tab', tab.id); e.dataTransfer.effectAllowed = 'move'; btn.classList.add('dragging'); });
+    btn.addEventListener('dragstart', (e) => { e.dataTransfer.setData('ss-tab', tab.id); e.dataTransfer.effectAllowed = 'move'; btn.classList.add('dragging'); cancelHoverOpen(); });
     btn.addEventListener('dragend', clearDragFx);
     // hovering a button's center = merge into a tab group; edges = reorder
     btn.addEventListener('dragover', (e) => {
@@ -3784,6 +3899,28 @@ function renderBar() {
     });
     right.appendChild(fsBtn);
   }
+
+  // Hover-open toggle. Lives on the bar because it is a per-moment preference:
+  // handy while browsing, in the way while dragging tabs around.
+  const hoverBtn = el('button', 'ss-btn ss-hover-btn');
+  const paintHoverBtn = () => {
+    const on = hoverEnabled();
+    hoverBtn.classList.toggle('on', on);
+    hoverBtn.title = on
+      ? L('ホバーで開く：オン（クリックで切替）')
+      : L('ホバーで開く：オフ（クリックで切替）');
+    hoverBtn.firstChild.textContent = on ? '👆' : '🖱';
+  };
+  hoverBtn.append(el('span', 'ss-ico', '👆'));
+  hoverBtn.addEventListener('click', () => {
+    display = { ...display, hoverOpen: !hoverEnabled() };
+    if (!hoverEnabled()) { cancelHoverOpen(); cancelHoverClose(); hoverId = null; }
+    applyDisplay();
+    paintHoverBtn();
+    toast(hoverEnabled() ? L('ホバーで開く：オン') : L('ホバーで開く：オフ'));
+  });
+  paintHoverBtn();
+  right.appendChild(hoverBtn);
 
   const searchBtn = el('button', 'ss-btn ss-search-btn');
   searchBtn.title = L('検索 / URL（標準ブラウザで開く）');
