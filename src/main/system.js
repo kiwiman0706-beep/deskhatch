@@ -131,6 +131,9 @@ async function appBrowserExe() {
 
 const TARGETS = {
   settings: () => shell.openExternal('ms-settings:'),
+  // Where Windows lets you uninstall things. App triage sends the user here
+  // rather than running an uninstaller itself.
+  apps: () => shell.openExternal('ms-settings:appsfeatures'),
   control: () => run('control'),
   devmgr: () => run('start "" devmgmt.msc'),
   godmode: () => run('explorer shell:::{ED7BA470-8E54-465E-825C-99712043E01C}'),

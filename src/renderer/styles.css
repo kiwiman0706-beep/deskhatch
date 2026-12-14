@@ -865,3 +865,36 @@ html.widget .ss-resize-w, html.widget .ss-resize-e, html.widget .ss-resize-s,
 html.widget .ss-resize-se, html.widget .ss-resize-sw { display: none; }
 
 .ss-widget-gone { padding: 18px; font-size: 13px; color: var(--fg, #333); background: var(--panel, #fff); }
+
+/* ===========================================================================
+   App triage (アプリ仕訳) — one program at a time, filed into a category
+   =========================================================================== */
+.ss-tri { display: flex; flex-direction: column; height: 100%; background: var(--panel); }
+.ss-tri-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.ss-tri-count { font-weight: 700; }
+
+.ss-tri-card { display: flex; align-items: center; gap: 12px; padding: 18px 14px; border-bottom: 1px solid var(--line); }
+.ss-tri-ico { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; font-size: 30px; flex: 0 0 auto; }
+.ss-tri-img { width: 40px; height: 40px; object-fit: contain; }
+.ss-tri-meta { flex: 1; min-width: 0; }
+.ss-tri-name { font-size: 15px; font-weight: 700; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-tri-folder { font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-tri-done { font-size: 15px; font-weight: 700; color: var(--fg); padding: 10px 0; }
+.ss-tri-sub { font-size: 12px; color: var(--muted); line-height: 1.6; }
+
+/* Categories grow as the user invents them, so let them wrap and scroll. */
+.ss-tri-cats { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; flex: 1; align-content: flex-start; overflow: auto; }
+.ss-tri-cat {
+  border: 1px solid var(--line); background: var(--raised); color: var(--fg);
+  border-radius: var(--radius, 8px); padding: 8px 14px; font-size: 13px; cursor: pointer;
+}
+.ss-tri-cat:hover { background: var(--accent); color: var(--on-accent, #fff); border-color: var(--accent); }
+.ss-tri-add { border-style: dashed; color: var(--muted); }
+
+.ss-tri-foot { display: flex; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.ss-tri-mini {
+  border: 1px solid var(--line); background: var(--raised); color: var(--muted);
+  border-radius: var(--radius, 6px); padding: 5px 10px; font-size: 11.5px; cursor: pointer;
+}
+.ss-tri-mini:hover { background: var(--panel); color: var(--fg); }
+.ss-tri-danger:hover { background: #c0392b; color: #fff; border-color: #c0392b; }

@@ -150,6 +150,11 @@ function register(getWin) {
   // (ProgramData) and per-user (AppData) menus are merged by folder name, just
   // like the real Start Menu. macOS falls back to /Applications.
   const menuRoots = () => {
+    // Dev override (same spirit as DESKHATCH_EDGE): point the Start Menu UIs at
+    // a folder of fixtures so they can be exercised off Windows. Several roots
+    // may be given, separated the way PATH is on this platform.
+    const dev = process.env.DESKHATCH_MENU_ROOT;
+    if (dev) return dev.split(path.delimiter).filter(Boolean);
     if (process.platform === 'win32') {
       const r = [startMenuPrograms()];
       try { r.push(path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')); } catch (_) {}

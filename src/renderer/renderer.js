@@ -127,6 +127,10 @@ const Store = {
   },
   saveClips(c) { try { localStorage.setItem('ss.clips', JSON.stringify(c)); } catch (e) { toast(L('クリップを保存できませんでした（容量超過）。大きな項目を削除してください')); } },
   // Launcher drawer items (one list per drawer id): { id, path, label, dir?, url? }.
+  // App triage: path -> category name, or the 'skip' / 'uninstall' markers.
+  // Keyed by the Start Menu shortcut's path, so a decision survives a rename.
+  getAppCats() { try { const a = JSON.parse(localStorage.getItem('ss.appcats')); return (a && typeof a === 'object') ? a : {}; } catch (_) { return {}; } },
+  saveAppCats(a) { try { localStorage.setItem('ss.appcats', JSON.stringify(a || {})); } catch (_) {} },
   getLaunchers(tabId) { try { const a = JSON.parse(localStorage.getItem('ss.launch.' + tabId)); return Array.isArray(a) ? a : []; } catch (_) { return []; } },
   saveLaunchers(tabId, a) { try { localStorage.setItem('ss.launch.' + tabId, JSON.stringify(a || [])); } catch (_) {} },
   // Start-menu pinned apps: [{ path, label, dir? }].
@@ -1985,6 +1989,10 @@ function buildAppMenu() {
   ritem('⬇', L('ダウンロード'), () => openFolder('dl', L('ダウンロード'), '⬇', '@downloads'));
   ritem('🖨', L('プリンター'), () => window.system.open('printersFolder'));
   rsec(L('⚙ システム'));
+  ritem('🗂', L('アプリ仕訳'), () => {
+    const tab = { id: '__triage', label: L('アプリ仕訳'), icon: '🗂', type: 'tool', tool: 'triage', width: 420, height: 520 };
+    openTab(tab, bar.querySelector('.ss-menu') || bar);
+  });
   ritem('⚙', L('設定'), () => window.system.open('settings'));
   ritem('🎛', L('コントロールパネル'), () => window.system.open('control'));
   ritem('🛠', L('ゴッドモード（全設定）'), () => window.system.open('godmode'));
@@ -2440,6 +2448,160 @@ function stageDemo() {
   (async function loop() { while (!stopped) { await act(); if (stopped) break; await sleep(1300); } })();
 }
 
+// ---------------------------------------------------------------------------
+// App triage ("アプリ仕訳")
+// ---------------------------------------------------------------------------
+// Walks the Start Menu one program at a time. For each, the user files it into
+// a category or sends it off to be uninstalled. A category is a launcher
+// drawer on the bar, so filing an app is the same action as building the bar —
+// which is the point: by the end of the walk the bar IS the sorted Start Menu.
+//
+// Every decision is remembered, so the walk can be left and resumed, and an
+// app is never asked about twice.
+function buildTriage() {
+  const T = window.SSTriage;
+  const RESERVED = ['uninstall', 'skip'];
+  const wrap = el('div', 'ss-tri');
+  const head = el('div', 'ss-tri-head');
+  const count = el('span', 'ss-tri-count', L('読み込み中…'));
+  const resetBtn = el('button', 'ss-tri-mini', L('やり直す'));
+  head.append(count, el('span', 'ss-spacer'), resetBtn);
+
+  const card = el('div', 'ss-tri-card');
+  const cats = el('div', 'ss-tri-cats');
+  const foot = el('div', 'ss-tri-foot');
+  wrap.append(head, card, cats, foot);
+
+  let apps = [];
+  let assigned = Store.getAppCats();
+  const history = [];           // paths, most recent last — for 戻る
+
+  const save = () => Store.saveAppCats(assigned);
+
+  // Filing an app into a category puts it in that category's launcher drawer,
+  // creating the drawer the first time the category is used.
+  function fileInto(app, cat) {
+    const id = T.categoryTabId(cat);
+    if (!tabs.some((t) => t.id === id)) {
+      commitTabs(tabs.concat([{ id, label: cat, icon: '📂', type: 'launcher', width: 340 }]));
+    }
+    const items = Store.getLaunchers(id);
+    if (!items.some((x) => x.path === app.path)) {
+      items.push({
+        id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        path: app.path, label: app.name, dir: false,
+      });
+      Store.saveLaunchers(id, items);
+    }
+  }
+
+  function unfile(path, cat) {
+    const id = T.categoryTabId(cat);
+    Store.saveLaunchers(id, Store.getLaunchers(id).filter((x) => x.path !== path));
+  }
+
+  function decide(app, verdict) {
+    assigned[app.path] = verdict;
+    save();
+    history.push(app.path);
+    if (!RESERVED.includes(verdict)) fileInto(app, verdict);
+    render();
+  }
+
+  function undo() {
+    const path = history.pop();
+    if (!path) return;
+    const was = assigned[path];
+    delete assigned[path];
+    save();
+    if (was && !RESERVED.includes(was)) unfile(path, was);
+    render();
+  }
+
+  function render() {
+    const p = T.progress(apps, assigned);
+    count.textContent = p.total
+      ? L('残り ') + p.left + ' / ' + p.total
+      : L('プログラムが見つかりません');
+    const next = T.pendingApps(apps, assigned)[0];
+    card.innerHTML = '';
+    cats.innerHTML = '';
+    foot.innerHTML = '';
+
+    if (!next) {
+      card.append(el('div', 'ss-tri-done', p.total ? L('仕訳が終わりました 🎉') : L('—')));
+      if (p.total) card.append(el('div', 'ss-tri-sub', L('分類したアプリはバーの各カテゴリのドロワーに入っています。')));
+      if (history.length) { const b = el('button', 'ss-tri-mini', L('← 直前を取り消す')); b.onclick = undo; foot.append(b); }
+      return;
+    }
+
+    // --- the app being decided on ---
+    const ico = el('span', 'ss-tri-ico', '📦');
+    window.files.icon(next.path).then((u) => {
+      if (!u) return;
+      ico.textContent = '';
+      const img = document.createElement('img');
+      img.src = u; img.className = 'ss-tri-img';
+      ico.append(img);
+    }).catch(() => {});
+    const meta = el('div', 'ss-tri-meta');
+    meta.append(el('div', 'ss-tri-name', next.name));
+    if (next.folder && next.folder !== next.name) meta.append(el('div', 'ss-tri-folder', next.folder));
+    card.append(ico, meta);
+    const openBtn = el('button', 'ss-tri-mini', L('開いて確認'));
+    openBtn.onclick = () => window.files.open(next.path);
+    card.append(openBtn);
+
+    // --- categories ---
+    for (const c of T.usedCategories(assigned, RESERVED)) {
+      const b = el('button', 'ss-tri-cat', c);
+      b.onclick = () => decide(next, c);
+      cats.append(b);
+    }
+    const add = el('button', 'ss-tri-cat ss-tri-add', L('＋ 新しいカテゴリ'));
+    add.onclick = () => {
+      const v = prompt(L('カテゴリ名'), '');
+      if (v == null) return;
+      if (!T.validCategory(v, RESERVED)) { toast(L('その名前は使えません')); return; }
+      decide(next, v.trim());
+    };
+    cats.append(add);
+
+    // --- skip / uninstall / undo ---
+    const skip = el('button', 'ss-tri-mini', L('スキップ'));
+    skip.onclick = () => decide(next, 'skip');
+    const uninst = el('button', 'ss-tri-mini ss-tri-danger', L('アンインストール…'));
+    uninst.title = window.overlay.platform === 'win32'
+      ? L('Windows の「アプリと機能」を開きます（この場で削除はしません）')
+      : L('アプリの場所を開きます（この場で削除はしません）');
+    uninst.onclick = () => {
+      // Deliberately does NOT run an uninstaller. Handing the renderer an
+      // arbitrary command to execute is exactly what this codebase avoids;
+      // we take the user to the place where they can do it themselves.
+      if (window.overlay.platform === 'win32') window.system.open('apps');
+      else window.files.reveal(next.path);
+      decide(next, 'uninstall');
+    };
+    foot.append(skip, uninst);
+    if (history.length) { const b = el('button', 'ss-tri-mini', L('← 戻る')); b.onclick = undo; foot.append(b); }
+  }
+
+  resetBtn.onclick = () => {
+    if (!confirm(L('仕訳の記録をすべて消して最初からやり直しますか？（作成済みのドロワーはそのまま残ります）'))) return;
+    assigned = {};
+    history.length = 0;
+    save();
+    render();
+  };
+
+  render();
+  window.files.menuTree().then((t) => {
+    apps = T.flattenApps(t || []);
+    render();
+  }).catch(() => render());
+  return wrap;
+}
+
 function buildBody(tab) {
   const body = document.createElement('div');
   body.className = 'ss-drawer-body';
@@ -2486,6 +2648,7 @@ function buildBody(tab) {
     else if (tab.tool === 'clipboard') body.appendChild(buildClipboard());
     else if (tab.tool === 'bookmarks') body.appendChild(buildBookmarks());
     else if (tab.tool === 'stopwatch' || tab.tool === 'timer' || tab.tool === 'clock') body.appendChild(buildClock());
+    else if (tab.tool === 'triage') body.appendChild(buildTriage());
   } else if (tab.type === 'launcher') {
     body.appendChild(buildLauncherPanel(tab));
   } else if (tab.type === 'menu') {
