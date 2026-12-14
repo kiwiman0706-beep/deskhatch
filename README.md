@@ -4,11 +4,11 @@
 
 # DeskHatch
 
-A thin launcher bar that docks at the very **top edge** of your screen; click a
-button and a **drawer slides down right beneath it** — your mail, calendar,
-notes, files and tools, one slam-to-the-top away.
+A thin launcher bar that docks at the **edge of your screen**; hover a button
+and a **drawer slides out beside it** — your mail, calendar, notes, files and
+tools, one slam-to-the-edge away. Pin any drawer to the desktop as a widget.
 
-<em>画面最上部に常駐する万能ランチャーバー。ボタンを押すと真下にドロワーが開きます。</em>
+<em>画面の端に常駐する万能ランチャーバー。ボタンに触れると真横にドロワーが開きます。ドロワーはデスクトップのウィジェットにもできます。</em>
 
 <sub>📁 drag in <b>files</b> · 🔗 <b>URLs</b> · ✂ <b>text</b> &nbsp;—&nbsp; stash anything in the Clip · browse &amp; open local files · pin folders</sub>
 
@@ -26,10 +26,12 @@ notes, files and tools, one slam-to-the-top away.
 
 ## ✨ Why DeskHatch
 
-- **Always within reach.** The bar lives at the screen's top edge — *slam* your
-  mouse upward and you hit it without aiming (Fitts's law). Auto-hide or always-on.
-- **One drawer at a time.** Click a button → a single drawer slides down beneath
-  it. Pin 📌 to keep several open side by side.
+- **Always within reach.** The bar hugs a screen edge — *slam* your mouse at it
+  and you hit it without aiming (Fitts's law). Right by default; left, right,
+  both or top, **chosen per monitor**. Auto-hide or always-on.
+- **One drawer at a time.** Hover a button (or click, if you prefer) → a single
+  drawer slides out beside it, and walking the pointer down the strip swaps
+  between them like a menu bar. Pin 📌 to keep several open side by side.
 - **Any web app as a drawer.** Gmail, Calendar, Keep, Tasks, Drive, Maps,
   **Gemini**, LINE WORKS, internal tools… sign in to Google **once** and they're
   all signed in.
@@ -39,8 +41,15 @@ notes, files and tools, one slam-to-the-top away.
   and an **Apps** shortcut (Windows Start Menu / macOS Applications).
 - **Built-in tools.** Editor, calculator, **timer**, **stopwatch**, clipboard
   history, bookmarks, quick web search.
+- **Desktop widgets.** 🖥 on a drawer's head re-opens it as its own window on
+  the desktop — the clock, a folder, a web app, a companion app. Position and
+  size are remembered and restored at launch.
+- **App triage.** ☰ → アプリ仕訳 walks the Start Menu one program at a time and
+  files each into a category. A category *is* a drawer on the bar, so sorting
+  your programs and building your bar are the same job.
 - **Yours to shape.** Add / remove / reorder / edit buttons, drag to merge into
-  tabs, themes (incl. classic-Mac rounded corners), multi-monitor.
+  tabs, the **11 Theta Hatch skins** (shared with the rest of the Hatch series),
+  multi-monitor.
 - **Polished plumbing.** Windows AppBar space-reservation, **auto-update**
   (Windows and macOS), **English / 日本語** UI (auto-detected, switchable;
   drop-in language packs), system-tray Restart / Quit.
@@ -78,10 +87,22 @@ no longer works on current macOS.
 
 ## 🧠 How it works
 
-A **transparent, frameless, always-on-top** strip pinned to the top edge. The
-renderer toggles **click pass-through** so the desktop stays usable except over
-the bar / an open drawer, and **resizes the window** to fit open drawers. Web
-pages embed via `<webview>` on a shared session, so logins persist.
+A **transparent, frameless, always-on-top** strip pinned to a screen edge —
+one window per monitor per edge, each with its own tab set. The renderer
+reports its interactive rectangles and the main process hit-tests the real
+cursor against them, so **clicks pass through** everywhere except the bar and
+any open drawer. Web pages embed via `<webview>` on a shared session, so logins
+persist.
+
+The bar's geometry has exactly one owner: `pinBar()` in `src/main/main.js`
+computes the target rect as a pure function of (display, edge, OS reservation,
+the extent the renderer reports) and **never** from the window's own current
+bounds. That is what keeps it idempotent — see `docs/KNOWN-ISSUES.md` for what
+happened when it wasn't.
+
+A **desktop widget** is the same renderer loaded with `?widget=<tabId>`: the
+bar is hidden and that one drawer fills the window, so every drawer type is a
+widget with no second implementation.
 
 ## 🛠️ Build from source
 
