@@ -13,6 +13,7 @@ const camera = require('./camera');
 const fileserver = require('./fileserver');
 const updater = require('./updater');
 const localapp = require('./localapp');
+const google = require('./google');
 // Pure, unit-tested geometry shared with the renderer. The bar can hug any
 // screen edge; everything below is written in terms of that edge.
 const layout = require('../renderer/lib/layout');
@@ -908,6 +909,7 @@ ipcMain.on('display:set', (e, d) => {
 files.register(anyWin);
 auth.register();
 system.register();
+google.register();
 camera.register();
 fileserver.register();
 
@@ -984,6 +986,7 @@ app.whenReady().then(() => {
   if (isMac && app.setActivationPolicy) app.setActivationPolicy('accessory');
   auth.setup();
   localapp.setup();
+  google.setup();
   lastDisplayIds = displayIdsKey();
   if (SELFTEST) { runSelfTest(); return; }
   reconcile();      // initial bar(s) (primary by default; renderer refines via display:set)

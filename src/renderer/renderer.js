@@ -2602,6 +2602,124 @@ function buildTriage() {
   return wrap;
 }
 
+// ---------------------------------------------------------------------------
+// Google Calendar — native panel
+// ---------------------------------------------------------------------------
+// A day at a time, drawn by us from the Calendar API, because Google's own web
+// UI does not survive a 400px-wide drawer. This is a shortcut to the day, not
+// a replacement for Calendar: anything beyond "what is on today" opens Google.
+//
+// The account is connected with the person's OWN OAuth client (see
+// src/main/google.js for why). Until they have set one up, the panel says so
+// and does nothing else.
+function buildGoogleCalendar(tab) {
+  const G = window.SSGCal;
+  const wrap = el('div', 'ss-gc');
+  const head = el('div', 'ss-gc-head');
+  const prev = el('button', 'ss-gc-nav', '◀');
+  const label = el('button', 'ss-gc-day');
+  const next = el('button', 'ss-gc-nav', '▶');
+  const openG = el('button', 'ss-gc-nav', '↗');
+  openG.title = L('Google カレンダーを開く');
+  head.append(prev, label, next, el('span', 'ss-spacer'), openG);
+  const body = el('div', 'ss-gc-body');
+  wrap.append(head, body);
+
+  let day = new Date();
+  // Cache per day, so reopening the drawer paints instantly and the network
+  // round trip only ever updates what is already on screen.
+  const cacheKey = (d) => 'ss.gcal.' + G.dayKey(d);
+  const readCache = (d) => { try { return JSON.parse(localStorage.getItem(cacheKey(d))); } catch (_) { return null; } };
+  const writeCache = (d, items) => { try { localStorage.setItem(cacheKey(d), JSON.stringify({ at: Date.now(), items })); } catch (_) {} };
+
+  function note(text, actionLabel, action) {
+    const n = el('div', 'ss-gc-note');
+    n.append(el('div', null, text));
+    if (actionLabel) { const b = el('button', 'ss-gc-btn', actionLabel); b.onclick = action; n.append(b); }
+    return n;
+  }
+
+  function paint(items, stale) {
+    body.innerHTML = '';
+    const days = G.groupByDay(items || [], day, 1);
+    const list = days[0].items;
+    if (stale) body.append(el('div', 'ss-gc-stale', L('オフライン（最終取得 ') + stale + '）'));
+    if (!list.length) { body.append(el('div', 'ss-gc-empty', L('予定はありません'))); return; }
+    for (const e of list) {
+      const row = el('div', 'ss-gc-row' + (e.allDay ? ' allday' : ''));
+      row.append(el('div', 'ss-gc-time', e.allDay ? L('終日') : e.time));
+      const mid = el('div', 'ss-gc-mid');
+      mid.append(el('div', 'ss-gc-title', e.title));
+      if (e.location) mid.append(el('div', 'ss-gc-loc', e.location));
+      row.append(mid);
+      if (e.meet) {
+        const m = el('button', 'ss-gc-meet', '📹');
+        m.title = L('Meet に参加');
+        m.onclick = (ev) => { ev.stopPropagation(); window.system.external(e.meet); };
+        row.append(m);
+      }
+      if (e.link) row.onclick = () => window.system.external(e.link);
+      body.append(row);
+    }
+  }
+
+  async function load() {
+    label.textContent = G.dayLabel(day);
+    const off = G.dayOffset(day, new Date());
+    label.classList.toggle('today', off === 0);
+
+    const cached = readCache(day);
+    if (cached && cached.items) paint(cached.items, null);
+    else body.innerHTML = '', body.append(el('div', 'ss-gc-empty', L('読み込み中…')));
+
+    const st = await window.google.status();
+    if (!st.hasClient) {
+      body.innerHTML = '';
+      body.append(note(L('Google を使うには、自分の OAuth クライアント ID が必要です。☰ → 設定 → Google で登録してください。'),
+        L('設定を開く'), () => openTab(MENU_TAB, bar.querySelector('.ss-menu') || bar)));
+      return;
+    }
+    if (!st.connected) {
+      body.innerHTML = '';
+      body.append(note(L('Google アカウントが未接続です。'), L('接続する'), async () => {
+        body.innerHTML = '';
+        body.append(el('div', 'ss-gc-empty', L('ブラウザで承認してください…')));
+        const r = await window.google.connect('calendar');
+        if (!r.ok) { body.innerHTML = ''; body.append(note(L('接続できませんでした: ') + r.error)); return; }
+        load();
+      }));
+      return;
+    }
+
+    const range = G.dayRange(day, 1);
+    const r = await window.google.api('calendar', '/calendars/primary/events', {
+      timeMin: range.timeMin, timeMax: range.timeMax,
+      singleEvents: 'true', orderBy: 'startTime', maxResults: '50',
+    });
+    if (!r.ok) {
+      // Never silently show an empty day for what is actually an error — the
+      // difference between "nothing on" and "could not ask" matters.
+      if (cached && cached.items) { paint(cached.items, new Date(cached.at).toLocaleTimeString()); return; }
+      body.innerHTML = '';
+      body.append(note(L('取得できませんでした: ') + (r.error || ''), L('再試行'), load));
+      return;
+    }
+    const items = (r.json && r.json.items) || [];
+    writeCache(day, items);
+    paint(items, null);
+  }
+
+  prev.onclick = () => { day = G.addDays(day, -1); load(); };
+  next.onclick = () => { day = G.addDays(day, 1); load(); };
+  label.onclick = () => { day = new Date(); load(); };
+  label.title = L('今日に戻る');
+  openG.onclick = () => window.system.external('https://calendar.google.com/calendar/r/day/'
+    + day.getFullYear() + '/' + (day.getMonth() + 1) + '/' + day.getDate());
+
+  load();
+  return wrap;
+}
+
 function buildBody(tab) {
   const body = document.createElement('div');
   body.className = 'ss-drawer-body';
@@ -2649,6 +2767,8 @@ function buildBody(tab) {
     else if (tab.tool === 'bookmarks') body.appendChild(buildBookmarks());
     else if (tab.tool === 'stopwatch' || tab.tool === 'timer' || tab.tool === 'clock') body.appendChild(buildClock());
     else if (tab.tool === 'triage') body.appendChild(buildTriage());
+  } else if (tab.type === 'google') {
+    if (tab.app === 'calendar') body.appendChild(buildGoogleCalendar(tab));
   } else if (tab.type === 'launcher') {
     body.appendChild(buildLauncherPanel(tab));
   } else if (tab.type === 'menu') {
@@ -3089,6 +3209,49 @@ function buildDisplaySettings() {
   engWrap.append(document.createTextNode(L('🔍 検索エンジン ')), engSel);
   root.append(engWrap);
 
+  // --- Google account -------------------------------------------------------
+  // DeskHatch ships no Google credentials, so each person registers their own
+  // OAuth client. See docs/GOOGLE-NATIVE-UI.md for why that is the sane
+  // trade: it keeps DeskHatch out of Google's verification lane entirely.
+  const gSec = el('div', 'ss-disp-title', L('Google（純正パネル）'));
+  root.append(gSec);
+  const gState = el('div', 'ss-set-hint', L('確認中…'));
+  const gId = field('', L('xxxx.apps.googleusercontent.com'));
+  const gSecret = field('', L('クライアントシークレット（任意）'));
+  const gSave = el('button', 'ss-set-btn', L('保存'));
+  const gConn = el('button', 'ss-set-btn', L('接続'));
+  const gDisc = el('button', 'ss-set-btn', L('切断'));
+  const gHelp = el('div', 'ss-set-hint',
+    L('Google Cloud で「デスクトップアプリ」の OAuth クライアントを作り、Calendar API を有効にしてから ID を貼り付けてください。'));
+  const gRow = el('div', 'ss-set-row');
+  gRow.append(gSave, gConn, gDisc);
+  root.append(gState, gId, gSecret, gRow, gHelp);
+
+  const paintGoogle = async () => {
+    const st = await window.google.status();
+    gState.textContent = !st.canStore
+      ? L('この環境では資格情報を安全に保存できないため、Google 連携は使えません。')
+      : !st.hasClient ? L('未設定：クライアント ID を登録してください。')
+        : st.connected ? L('接続済み（') + (st.scopes.length ? st.scopes.length + L(' スコープ）') : '）')
+          : L('クライアント登録済み・未接続');
+    gConn.style.display = st.hasClient && !st.connected ? '' : 'none';
+    gDisc.style.display = st.connected ? '' : 'none';
+  };
+  gSave.onclick = async () => {
+    await window.google.setClient(gId.value.trim(), gSecret.value.trim());
+    gSecret.value = ''; // not echoed back
+    toast(L('保存しました'));
+    paintGoogle();
+  };
+  gConn.onclick = async () => {
+    gState.textContent = L('ブラウザで承認してください…');
+    const r = await window.google.connect('calendar');
+    if (!r.ok) toast(L('接続できませんでした: ') + r.error);
+    paintGoogle();
+  };
+  gDisc.onclick = async () => { await window.google.disconnect(); toast(L('切断しました')); paintGoogle(); };
+  paintGoogle();
+
   // Hover-to-open (also toggleable from the bar's own button)
   const hovWrap = el('label', 'ss-set-check');
   const hov = document.createElement('input');
@@ -3244,14 +3407,14 @@ function buildTabFields(t, extras) {
   const wlabel = el('span', 'ss-set-wlabel', L('幅'));
   const row2 = el('div', 'ss-set-row');
 
-  if (!['page', 'tabs', 'files', 'folder', 'tool', 'scrap', 'camera', 'launcher'].includes(t.type)) {
+  if (!['page', 'tabs', 'files', 'folder', 'tool', 'scrap', 'camera', 'launcher', 'google'].includes(t.type)) {
     row2.append(el('span', 'ss-set-note', L('特殊表示（編集不可）')), wlabel, width);
     wrap.append(top, row2);
     return wrap;
   }
 
   const type = el('select', 'ss-set-type');
-  [['page', L('ページ')], ['browser', L('ブラウザ')], ['tabs', L('タブ')], ['files', L('PC全体')], ['folder', L('フォルダ')], ['launcher', L('ランチャー')], ['tool', L('ツール')], ['camera', L('カメラ')]].forEach(([v, lbl]) => { const op = el('option', null, lbl); op.value = v; type.appendChild(op); });
+  [['page', L('ページ')], ['browser', L('ブラウザ')], ['tabs', L('タブ')], ['files', L('PC全体')], ['folder', L('フォルダ')], ['launcher', L('ランチャー')], ['tool', L('ツール')], ['camera', L('カメラ')], ['google', L('Google 純正')]].forEach(([v, lbl]) => { const op = el('option', null, lbl); op.value = v; type.appendChild(op); });
   type.value = t.type;
   const mobileWrap = el('label', 'ss-set-check'); const mobile = document.createElement('input'); mobile.type = 'checkbox'; mobile.checked = !!t.mobile; mobile.onchange = () => { t.mobile = mobile.checked; }; mobileWrap.append(mobile, document.createTextNode(L(' スマホ表示')));
   // How this page drawer opens: in-app webview vs a real browser window.

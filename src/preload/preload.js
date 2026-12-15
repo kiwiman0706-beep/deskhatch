@@ -118,6 +118,17 @@ contextBridge.exposeInMainWorld('files', {
 });
 
 // System launchers + clipboard.
+// Google account for the native Calendar / Contacts / Gmail panels. The
+// renderer names a service and a relative path; it never sees a token and can
+// never supply a URL — see src/main/google.js.
+contextBridge.exposeInMainWorld('google', {
+  status: () => ipcRenderer.invoke('google:status'),
+  setClient: (id, secret) => ipcRenderer.invoke('google:set-client', id, secret),
+  connect: (which) => ipcRenderer.invoke('google:connect', which),
+  disconnect: () => ipcRenderer.invoke('google:disconnect'),
+  api: (service, path, params) => ipcRenderer.invoke('google:api', service, path, params),
+});
+
 contextBridge.exposeInMainWorld('system', {
   open: (key) => ipcRenderer.invoke('system:open', key),
   external: (url) => ipcRenderer.invoke('system:external', url),
