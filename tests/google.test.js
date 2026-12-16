@@ -156,3 +156,21 @@ describe('friendlyError', () => {
     }
   });
 });
+
+describe('scopesFor', () => {
+  it('takes one name or several', () => {
+    expect(g.scopesFor('calendar')).toEqual(g.SCOPES.calendar);
+    expect(g.scopesFor(['calendar', 'contacts']))
+      .toEqual([...g.SCOPES.calendar, ...g.SCOPES.contacts]);
+  });
+
+  it('de-duplicates, so a repeated name does not repeat the scope', () => {
+    expect(g.scopesFor(['calendar', 'calendar'])).toEqual(g.SCOPES.calendar);
+  });
+
+  it('ignores a name it does not know rather than asking for nothing', () => {
+    expect(g.scopesFor(['calendar', 'nope'])).toEqual(g.SCOPES.calendar);
+    expect(g.scopesFor('nope')).toEqual(g.SCOPES.calendar);
+    expect(g.scopesFor([])).toEqual(g.SCOPES.calendar);
+  });
+});

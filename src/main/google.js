@@ -258,6 +258,17 @@ function status() {
   };
 }
 
+// `which` names one scope set or several ('calendar', 'contacts', ...).
+// Asking for everything the person wants in one consent screen beats sending
+// them back to Google once per panel; include_granted_scopes also means a
+// later connect keeps what an earlier one was granted.
+function scopesFor(which) {
+  const names = Array.isArray(which) ? which : [which];
+  const out = [];
+  for (const n of names) for (const sc of (SCOPES[n] || [])) if (!out.includes(sc)) out.push(sc);
+  return out.length ? out : SCOPES.calendar;
+}
+
 async function connect(which) {
   if (!clientId) return { ok: false, error: 'no-client' };
   if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
@@ -265,7 +276,7 @@ async function connect(which) {
     // text. Refuse rather than do that quietly.
     return { ok: false, error: 'no-keystore' };
   }
-  const scopes = SCOPES[which] || SCOPES.calendar;
+  const scopes = scopesFor(which);
   const { verifier, challenge } = pkce();
   const state = randomState();
 
@@ -402,7 +413,7 @@ function register() {
 
 module.exports = {
   // pure
-  pkce, randomState, authUrl, parseCallback, isExpired, expiresAtFrom, apiUrl, friendlyError,
+  pkce, randomState, authUrl, parseCallback, isExpired, expiresAtFrom, apiUrl, friendlyError, scopesFor,
   SCOPES, API_HOSTS, AUTH_HOST, TOKEN_URL, REVOKE_URL,
   // storage
   saveTokens, loadTokens, clearTokens,

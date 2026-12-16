@@ -41,6 +41,11 @@ tools, one slam-to-the-edge away. Pin any drawer to the desktop as a widget.
   and an **Apps** shortcut (Windows Start Menu / macOS Applications).
 - **Built-in tools.** Editor, calculator, **timer**, **stopwatch**, clipboard
   history, bookmarks, quick web search.
+- **Native Google panels.** Calendar and Contacts drawn by DeskHatch from the
+  Google APIs, so they fit a 400px drawer instead of fighting it. DeskHatch
+  ships **no Google credentials**: you register your own OAuth client, which
+  keeps the whole thing out of Google's verification lane — see
+  [docs/GOOGLE-SETUP.md](docs/GOOGLE-SETUP.md) (10 minutes, once).
 - **Desktop widgets.** 🖥 on a drawer's head re-opens it as its own window on
   the desktop — the clock, a folder, a web app, a companion app. Position and
   size are remembered and restored at launch.

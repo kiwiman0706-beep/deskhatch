@@ -2684,7 +2684,7 @@ function buildGoogleCalendar(tab) {
       body.append(note(L('Google アカウントが未接続です。'), L('接続する'), async () => {
         body.innerHTML = '';
         body.append(el('div', 'ss-gc-empty', L('ブラウザで承認してください…')));
-        const r = await window.google.connect('calendar');
+        const r = await window.google.connect(['calendar', 'contacts']);
         if (!r.ok) { body.innerHTML = ''; body.append(note(L('接続できませんでした: ') + r.error)); return; }
         load();
       }));
@@ -2717,6 +2717,133 @@ function buildGoogleCalendar(tab) {
     + day.getFullYear() + '/' + (day.getMonth() + 1) + '/' + day.getDate());
 
   load();
+  return wrap;
+}
+
+// ---------------------------------------------------------------------------
+// Google Contacts — native panel
+// ---------------------------------------------------------------------------
+// Search is the whole interaction, so the address book is synced once and
+// searched locally: instant typing, one API call instead of one per keystroke,
+// and it still works offline. Contacts barely change, so a manual refresh and
+// a sync-on-first-open are enough.
+function buildGoogleContacts() {
+  const C = window.SSGContacts;
+  const wrap = el('div', 'ss-gp');
+  const head = el('div', 'ss-gp-head');
+  const q = field('', L('🔍 名前・電話・メールで検索'));
+  q.className = 'ss-gp-search';
+  const sync = el('button', 'ss-gp-sync', '⟳');
+  sync.title = L('連絡先を再取得');
+  head.append(q, sync);
+  const body = el('div', 'ss-gp-body');
+  const foot = el('div', 'ss-gp-foot');
+  wrap.append(head, body, foot);
+
+  const KEY = 'ss.gcontacts';
+  let list = [];
+
+  const readCache = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch (_) { return null; } };
+  const writeCache = (items) => { try { localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), items })); } catch (_) {} };
+
+  function note(text, actionLabel, action) {
+    const n = el('div', 'ss-gp-note');
+    n.append(el('div', null, text));
+    if (actionLabel) { const b = el('button', 'ss-gc-btn', actionLabel); b.onclick = action; n.append(b); }
+    return n;
+  }
+
+  function render() {
+    const hits = C.search(list, q.value, 100);
+    body.innerHTML = '';
+    if (!list.length) { body.append(el('div', 'ss-gp-empty', L('連絡先がありません'))); return; }
+    if (!hits.length) { body.append(el('div', 'ss-gp-empty', L('該当なし'))); return; }
+    for (const c of hits) {
+      const row = el('div', 'ss-gp-row');
+      const av = el('div', 'ss-gp-av', (c.name || '?').trim().charAt(0));
+      if (c.photo) {
+        const img = document.createElement('img');
+        img.src = c.photo; img.className = 'ss-gp-img'; img.referrerPolicy = 'no-referrer';
+        img.onload = () => { av.textContent = ''; av.append(img); };
+      }
+      const mid = el('div', 'ss-gp-mid');
+      mid.append(el('div', 'ss-gp-name', c.name || L('(名前なし)')));
+      if (c.org) mid.append(el('div', 'ss-gp-org', c.org));
+      for (const p of c.phones) {
+        const a = el('button', 'ss-gp-link', p.value + (p.label ? '  ' + p.label : ''));
+        a.title = L('電話をかける');
+        a.onclick = () => window.system.external('tel:' + C.digits(p.value));
+        mid.append(a);
+      }
+      for (const e of c.emails) {
+        const a = el('button', 'ss-gp-link', e.value + (e.label ? '  ' + e.label : ''));
+        a.title = L('メールを書く');
+        a.onclick = () => window.system.external('mailto:' + e.value);
+        mid.append(a);
+      }
+      row.append(av, mid);
+      body.append(row);
+    }
+  }
+
+  function setFoot(text) { foot.textContent = text || ''; }
+
+  async function load(force) {
+    const cached = readCache();
+    if (cached && cached.items && !force) {
+      list = C.withIndex(cached.items);
+      render();
+      setFoot(L('最終取得 ') + new Date(cached.at).toLocaleString());
+    } else {
+      body.innerHTML = '';
+      body.append(el('div', 'ss-gp-empty', L('読み込み中…')));
+    }
+
+    const st = await window.google.status();
+    if (!st.hasClient || !st.connected) {
+      if (list.length) { setFoot(L('未接続（キャッシュを表示中）')); return; }
+      body.innerHTML = '';
+      body.append(st.hasClient
+        ? note(L('Google アカウントが未接続です。'), L('接続する'), async () => {
+          body.innerHTML = '';
+          body.append(el('div', 'ss-gp-empty', L('ブラウザで承認してください…')));
+          const r = await window.google.connect(['calendar', 'contacts']);
+          if (!r.ok) { body.innerHTML = ''; body.append(note(L('接続できませんでした: ') + r.error)); return; }
+          load(true);
+        })
+        : note(L('Google を使うには、自分の OAuth クライアント ID が必要です。☰ → 設定 → Google で登録してください。')));
+      return;
+    }
+    if (!force && cached && cached.items) return; // cache is good enough; contacts barely change
+
+    // People pages; pull them all so search is local and complete.
+    setFoot(L('取得中…'));
+    let token = '';
+    const all = [];
+    for (let page = 0; page < 20; page++) {
+      const params = { personFields: C.PERSON_FIELDS, pageSize: '1000', sortOrder: 'FIRST_NAME_ASCENDING' };
+      if (token) params.pageToken = token;
+      const r = await window.google.api('people', '/people/me/connections', params);
+      if (!r.ok) {
+        if (list.length) { setFoot(L('更新できませんでした: ') + (r.error || '')); return; }
+        body.innerHTML = '';
+        body.append(note(L('取得できませんでした: ') + (r.error || ''), L('再試行'), () => load(true)));
+        return;
+      }
+      all.push(...((r.json && r.json.connections) || []));
+      token = (r.json && r.json.nextPageToken) || '';
+      if (!token) break;
+    }
+    const items = C.normalizeAll(all);
+    writeCache(items);
+    list = C.withIndex(items);
+    render();
+    setFoot(L('最終取得 ') + new Date().toLocaleString() + '・' + items.length + L(' 件'));
+  }
+
+  q.addEventListener('input', render);
+  sync.onclick = () => load(true);
+  load(false);
   return wrap;
 }
 
@@ -2769,6 +2896,7 @@ function buildBody(tab) {
     else if (tab.tool === 'triage') body.appendChild(buildTriage());
   } else if (tab.type === 'google') {
     if (tab.app === 'calendar') body.appendChild(buildGoogleCalendar(tab));
+    else if (tab.app === 'contacts') body.appendChild(buildGoogleContacts());
   } else if (tab.type === 'launcher') {
     body.appendChild(buildLauncherPanel(tab));
   } else if (tab.type === 'menu') {
@@ -3245,7 +3373,7 @@ function buildDisplaySettings() {
   };
   gConn.onclick = async () => {
     gState.textContent = L('ブラウザで承認してください…');
-    const r = await window.google.connect('calendar');
+    const r = await window.google.connect(['calendar', 'contacts']);
     if (!r.ok) toast(L('接続できませんでした: ') + r.error);
     paintGoogle();
   };
@@ -3416,6 +3544,13 @@ function buildTabFields(t, extras) {
   const type = el('select', 'ss-set-type');
   [['page', L('ページ')], ['browser', L('ブラウザ')], ['tabs', L('タブ')], ['files', L('PC全体')], ['folder', L('フォルダ')], ['launcher', L('ランチャー')], ['tool', L('ツール')], ['camera', L('カメラ')], ['google', L('Google 純正')]].forEach(([v, lbl]) => { const op = el('option', null, lbl); op.value = v; type.appendChild(op); });
   type.value = t.type;
+  // Which Google panel a type:'google' drawer shows.
+  const gAppSel = el('select', 'ss-set-type');
+  [['calendar', L('カレンダー')], ['contacts', L('連絡先')]].forEach(([v, lbl]) => { const op = el('option', null, lbl); op.value = v; gAppSel.appendChild(op); });
+  gAppSel.value = t.app || 'calendar';
+  gAppSel.onchange = () => { t.app = gAppSel.value; };
+  gAppSel.style.display = t.type === 'google' ? '' : 'none';
+
   const mobileWrap = el('label', 'ss-set-check'); const mobile = document.createElement('input'); mobile.type = 'checkbox'; mobile.checked = !!t.mobile; mobile.onchange = () => { t.mobile = mobile.checked; }; mobileWrap.append(mobile, document.createTextNode(L(' スマホ表示')));
   // How this page drawer opens: in-app webview vs a real browser window.
   const engWrap = el('label', 'ss-set-check'); const engSel = el('select', 'ss-set-type');
@@ -3426,7 +3561,7 @@ function buildTabFields(t, extras) {
   const keepWrap = el('label', 'ss-set-check'); const keep = document.createElement('input'); keep.type = 'checkbox'; keep.checked = !!t.keepAlive; keep.onchange = () => { t.keepAlive = keep.checked; }; keepWrap.append(keep, document.createTextNode(L(' 閉じても止めない')));
   const toolWrap = el('label', 'ss-set-check'); const toolSel = el('select', 'ss-set-type'); [['editor', L('簡易エディタ')], ['calc', L('電卓')], ['clipboard', L('クリップボード')], ['bookmarks', L('ブックマーク')], ['clock', L('タイマー＆ストップウォッチ')]].forEach(([v, lbl]) => { const op = el('option', null, lbl); op.value = v; toolSel.appendChild(op); }); toolSel.value = t.tool || 'editor'; toolSel.onchange = () => { t.tool = toolSel.value; }; toolWrap.append(document.createTextNode(L('ツール ')), toolSel);
   const acctWrap = el('label', 'ss-set-check'); const acctSel = el('select', 'ss-set-type'); accountsFull().forEach((a) => { const op = el('option', null, a.name); op.value = a.id; acctSel.appendChild(op); }); acctSel.value = t.account || 'default'; acctSel.onchange = () => { t.account = acctSel.value === 'default' ? undefined : acctSel.value; }; acctWrap.append(document.createTextNode(L('アカウント ')), acctSel);
-  row2.append(type, mobileWrap, engWrap, acctWrap, toolWrap, keepWrap, wlabel, width);
+  row2.append(type, gAppSel, mobileWrap, engWrap, acctWrap, toolWrap, keepWrap, wlabel, width);
 
   const url = field(t.url, 'https://…'); url.classList.add('ss-set-url'); url.oninput = () => { t.url = url.value; };
   const pathInput = field(t.path, L('フォルダ未選択')); pathInput.classList.add('ss-set-url'); pathInput.readOnly = true;
@@ -3459,6 +3594,8 @@ function buildTabFields(t, extras) {
     pathRow.style.display = isFolder ? '' : 'none';
     rtsp.style.display = isCamera ? '' : 'none';
     paneBox.style.display = isTabs ? '' : 'none';
+    gAppSel.style.display = t.type === 'google' ? '' : 'none';
+    if (t.type === 'google' && !t.app) { t.app = 'calendar'; gAppSel.value = 'calendar'; }
   };
   type.onchange = syncType; syncType();
   wrap.append(top, row2, url, pathRow, rtsp, paneBox);
